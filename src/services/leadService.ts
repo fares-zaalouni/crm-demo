@@ -23,6 +23,10 @@ export class LeadService {
         return this.leadRepo.save(lead)
     }
 
+    getLead(id: string) {
+        return this.leadRepo.findById(id)
+    }
+
     findLeads(params: {
         search?: string        // search bar → email contains
         status?: LeadStatus    // combo box

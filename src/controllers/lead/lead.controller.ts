@@ -1,8 +1,11 @@
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, NotFoundException, Options, Param, Patch, Post, Put, Query, Res, Response } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, NotFoundException, Options, Param, Patch, Post, Put, Query, Res, Response, UseGuards } from '@nestjs/common';
 import { emit } from 'process';
+import { KeycloakAuthGuard } from 'src/auth/keycloak.guard';
+import { Roles } from 'src/auth/roles.decorator';
+import { RolesGuard } from 'src/auth/roles.guard';
 import { Lead } from 'src/domain/lead/lead';
 import { LeadStatus } from 'src/domain/lead/leadStatus.enum';
-import { LeadRepository } from 'src/infrastructure/repositories/leadRepository';
+
 import { LeadService } from 'src/services/leadService';
 
 type CreateLeadProp =
@@ -11,15 +14,21 @@ type CreateLeadProp =
         email: string,
     }
 
-@Controller('lead')
+@Controller('leads')
 export class LeadController {
     constructor(private readonly leadService: LeadService) { }
 
+    // ---------- LEADS ----------
+
+    @Roles('SALES')
     @Post()
-    create(@Body() createLeadDto: CreateLeadProp) {
-        this.leadService.createLead(Lead.create(createLeadDto.name, createLeadDto.email))
+    create(@Body() dto: CreateLeadProp) {
+        return this.leadService.createLead(
+            Lead.create(dto.name, dto.email),
+        );
     }
 
+    @Roles('SALES', 'VIEWER')
     @Get()
     async find(
         @Query('search') search?: string,
@@ -27,104 +36,140 @@ export class LeadController {
         @Query('createdAfter') createdAfter?: string,
         @Query('createdBefore') createdBefore?: string,
     ) {
-        const filterParams = {
+        return this.leadService.findLeads({
             search,
-            status: status as LeadStatus | undefined,
+            status,
             createdAfter: createdAfter ? new Date(createdAfter) : undefined,
             createdBefore: createdBefore ? new Date(createdBefore) : undefined,
-        }
-
-        return this.leadService.findLeads(filterParams)
+        });
     }
 
+    @Roles('SALES', 'VIEWER')
+    @Get(':id')
+    async getLead(@Param('id') id: string) {
+        const lead = await this.leadService.getLead(id);
+        if (!lead) {
+            throw new NotFoundException(`Lead with id ${id} not found`);
+        }
+        return lead;
+    }
+
+    @Roles('SALES')
     @Patch(':id/status')
     async transitionLead(
         @Param('id') id: string,
-        @Body('status') newStatus: LeadStatus
+        @Body('status') newStatus: LeadStatus,
     ) {
         try {
-            const lead = await this.leadService.transitionLead(id, newStatus);
-            return lead; // returns updated lead
+            return await this.leadService.transitionLead(id, newStatus);
         } catch (err: any) {
             if (err.message.includes('not found')) {
                 throw new NotFoundException(err.message);
-            } else if (err.message.includes('Invalid transition')) {
+            }
+            if (err.message.includes('Invalid transition')) {
                 throw new BadRequestException(err.message);
             }
             throw err;
         }
     }
 
+    // ---------- NOTES ----------
+
+    @Roles('SALES')
     @Post(':id/notes')
-    async addNote(
+    addNote(
         @Param('id') leadId: string,
-        @Body() body: { content: string }
+        @Body() body: { content: string },
     ) {
         return this.leadService.addNoteToLead(leadId, body.content);
     }
 
-    // Get all notes for a lead
+    @Roles('SALES', 'VIEWER')
     @Get(':id/notes')
-    async getNotes(@Param('id') leadId: string) {
+    getNotes(@Param('id') leadId: string) {
         return this.leadService.getNotesForLead(leadId);
     }
 
-    // Update a note
+    @Roles('SALES')
     @Patch(':id/notes/:noteId')
-    async updateNote(
+    updateNote(
         @Param('id') leadId: string,
         @Param('noteId') noteId: string,
-        @Body() body: { content: string }
+        @Body() body: { content: string },
     ) {
-        return this.leadService.updateNoteForLead(leadId, noteId, body.content);
+        return this.leadService.updateNoteForLead(
+            leadId,
+            noteId,
+            body.content,
+        );
     }
 
-    // Delete a note
+    @Roles('SALES')
     @Delete(':id/notes/:noteId')
-    async deleteNote(
+    deleteNote(
         @Param('id') leadId: string,
-        @Param('noteId') noteId: string
+        @Param('noteId') noteId: string,
     ) {
         return this.leadService.deleteNoteForLead(leadId, noteId);
     }
 
+    // ---------- REMINDERS ----------
 
-    // --- Reminders ---
-
+    @Roles('SALES')
     @Post(':id/reminders')
-    async addReminder(
+    addReminder(
         @Param('id') leadId: string,
-        @Body() body: { title: string; message?: string; remindAt: string }
+        @Body() body: { title: string; message?: string; remindAt: string },
     ) {
         return this.leadService.addReminderToLead(
             leadId,
             body.title,
             body.message ?? null,
-            new Date(body.remindAt)
+            new Date(body.remindAt),
         );
     }
 
+    @Roles('SALES', 'VIEWER')
     @Get(':id/reminders')
-    async getReminders(@Param('id') leadId: string) {
+    getReminders(@Param('id') leadId: string) {
         return this.leadService.getRemindersForLead(leadId);
     }
 
+    @Roles('SALES')
     @Patch(':id/reminders/:reminderId')
-    async updateReminder(
+    updateReminder(
         @Param('id') leadId: string,
         @Param('reminderId') reminderId: string,
-        @Body() body: Partial<{ title: string; message: string; remindAt: string; completed: boolean }>
+        @Body()
+        body: Partial<{
+            title: string;
+            message: string;
+            remindAt: string;
+            completed: boolean;
+        }>,
     ) {
-        const updates = { ...body, remindAt: body.remindAt ? new Date(body.remindAt) : undefined };
-        return this.leadService.updateReminderForLead(leadId, reminderId, updates);
+        return this.leadService.updateReminderForLead(
+            leadId,
+            reminderId,
+            {
+                ...body,
+                remindAt: body.remindAt
+                    ? new Date(body.remindAt)
+                    : undefined,
+            },
+        );
     }
 
+    @Roles('SALES')
     @Delete(':id/reminders/:reminderId')
-    async deleteReminder(
+    deleteReminder(
         @Param('id') leadId: string,
-        @Param('reminderId') reminderId: string
+        @Param('reminderId') reminderId: string,
     ) {
-        return this.leadService.deleteReminderForLead(leadId, reminderId);
+        return this.leadService.deleteReminderForLead(
+            leadId,
+            reminderId,
+        );
     }
 
 }

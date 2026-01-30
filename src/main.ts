@@ -5,6 +5,13 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
+  app.setGlobalPrefix('api');
+
+  app.enableCors({
+    origin: 'http://localhost:4000', // Next.js origin
+    credentials: true,               // needed if you send cookies/auth headers
+  });
+
   
   const config = new DocumentBuilder()
     .setTitle('My API')
